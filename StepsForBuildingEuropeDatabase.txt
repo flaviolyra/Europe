@@ -1,0 +1,67 @@
+hydrography and contrib_area:
+
+1) creation of hydrography table from Ecrin's c_tr table - creates indexes on geom and tnode - CALL gen_europe_reaches() (Europe database);
+2) cleaning of hydrography table - unwanted parts (hydrography of oceanic islands - out of Europe - and of the Dead Sea and Sea of Galilee basins - do not have defined coastlines and are neither in Europe nor in the European Community) in external_hydrography table;
+3) creation of contrib_area table from Ecrin's zhyd table - creates index on geom - CALL gen_europe_areas() (Europe database);
+4) updating of rivname attribute of hydrography from Ecrin's rivname table - CALL name_europe_rivers() (Europe database);
+
+oriented_coastal_lines and ordered_mouth_nodes:
+
+5) developing oriented coastal lines for the continent, islands and inner seas (oriented_coastal_lines table) - based on the exterior limit of contrib_areas, Ecrin's ctry table and Google Earth imagery - lines are oriented with water to the left;
+6) create table coastal_lines_connection, which specifies how coastal lines should be connected - CALL create_coastal_lines_connection() - (PostHydro database) - generation of the desired connection order on the table - GenerateTableCoastalLinesConnectionEurope.sql - Europe specific;
+7) create table special_connect_points, which specifies how coastal lines should be connected - CALL create_special_connect_points() - (PostHydro database) - generation of the desired special points (connections to some inner seas) on the table - GenerateTableSpecialConnectPointsEurope.sql - Europe specific;
+8) based on the coastal_lines_connection table, identification of the coastal connect points and their locations on the coastlines (coastal_connect_points table) - normally, unless specified otherwise in special_connect_points table, the nearest points of the two lines - CALL gen_coastal_connect_points () (PostHydro database) (1 hour 11 min);
+9) creation of mouth_nodes table from hydrography table (end reaches are those whose to node do not correspond to any from node - to nodes are mouth nodes or disconnected parts of the hydrography) - CALL gen_mouth_nodes() (PostHydro database);
+10) identification of false nodes (distant to coastlines, they denote disconnections on the hydrography) on false_mouth_nodes table;
+11) exclusion of false mouth nodes - CALL exclude_false_mouth_nodes() (PostHydro database);
+12) identification by proximity of mouth_node's coastline and point location - CALL update_mouth_nodes_lines(search_dist) (PostHydro database) - took a 15000 m search dist for some mouth nodes on the North Atlantic and Caspian Shores;
+13) ordering the mouth nodes - creation of ordered_mouth_nodes table, by ordering the mouth nodes by their location on a a fictitious composite coastline, made of ordered coastline segments on the main continental coastline and on the nearest islands and inner seas - CALL gen_europe_ordered_mouth_nodes() (Europe database) - which calls in sequence create_ordered_mouth_nodes(), gen_coastal_line_segments(main_line_id, main_line_name), which in turn calls add_coastal_line_segments(ini_loc, id_line, main_coastal_line), and insert_ordered_mouth_nodes() (all in PostHydro database), first for the Caspian Sea coastline, then for Europe 1, Europe 2 and Europe 3 coastlines. Between the Caspian Sea coastline and Europe 1 costline, the node corresponding to the Tigris river basin is added to the ordered_mouth_nodes;
+
+hydrography:
+
+14) updating of areaid attribute of hydrography using contrib_area table - CALL identify_reach_area() (PostHydro database) (11 min);
+15) updating all the length related fields in hydrography (reach length, length to the basin mouth, length to the river mouth and maximum upstream length, all in km) - CALL gen_length(), which calls recursive function gen_tree_length(reach, l2mouth) (PostHydro database) (1hour 12 min) – recursive routines like this may require adjustment to the stack depth, which can be done by running previosly to the call the “SELECT set_config('max_stack_depth', '7680kB', false);” command;
+
+hydrography testing and correction:
+
+16) testing for logical connection (continuity, following from and to nodes) of all reaches in hydrography - CALL reach_continuity() - generates table discontinuous_reaches, with all reaches not touched by function gen_tree_length (PostHydro database);
+17) testing for physical connection and reach misorientation (reaches are supposed to be linestrings developed from upstream to downstream), exactly connected to nodes - generates table orientation_mouth_nodes, with the root reach and number of misoriented reaches in that basin - CALL gen_orientation_mouth_nodes(), which calls function check_basin_orientation (reachid), which in turn calls function check_reach_orientation (reachid, geom_node) (all in PostHydro database) – this is another tree traversing routine, which may require stack depth adjustment;
+18) generating details of reach misorientation - table reach_misorientation, with the id of the misoriented reaches root reach and of the misoriented reach itself - CALL generate_details_reach_misorientation(), which calls the procedure details_reach_misorientation(rootreach_id, reachid, geom_node) (both in PostHydro database);
+19) testing for triple upstream connections - generates table triple_conf_mouth_nodes, with the root reach and number of triple confluences in that basin - CALL gen_triple_conf_mouth_nodes(), which calls function num_triple_confluence(reachid) (both in PostHydro database)– this is another tree traversing routine, which may require stack depth adjustment;
+20) generating details of triple upstream connections - table reach_triple_conf, with the id of the triple upstream confluence reaches root reach and of the triple upstream confluence reach itself - CALL generate_details_reach_triple_conf(), which calls the procedure details_reach_triple_conf(rootreach, reachid) (both in PostHydro database);
+21) based on test results and their details, correction of hydrography database, by deleting reaches (reaches to be deleted in reaches_delete table) - CALL delete_reaches(), adding new reaches (reaches to be added in reaches_add table) - CALL add_reaches(), and renumbering nodes (nodes to be renumbered in node_renumber table) - CALL correct_node_number() (all in Europe database);
+22) repeat steps 12) and 13) after correction;
+
+hydrography:
+
+23) calculation of direct contributing area of the reaches (areakm2), as the surface area of its contributing area weighted by the proportion of the length of the reach to the sum of lengths of reaches sharing the same contributing area - CALL update_areakm2() (PostHydro database);
+24) updating upstream area of each reach (areaupkm2) on the hydrography table - CALL gen_area(), which calls function gen_tree_area(currrch) (both in PostHydro database) – this is another tree traversing routine, which may require stack depth adjustment;
+
+
+ordered_mouth_nodes:
+
+25) setting mouth nodes maximum upstream lengths (mxlengthup) and upstream areas (areaupkm2) on ordered_mouth_nodes table - CALL  set_area_length_up_mouth_nodes() (PostHydro database);
+26) Pfafstetter coding of the mouth nodes - CALL pfcode_mouth_nodes(), which in turn calls gen_pfcode_mouth_reaches (minid, maxid) (both in PostHydro database);
+
+hydrography:
+
+27) Pfafstetter coding of the hydrography table (pfcode and pfcodestr) - the coding has been done in nine steps, according to the first digit (first character) of the pfcode of the basins whose mouth node is represented in ordered_mouth_nodes table - CALL code(basecode_digit), which calls pfafstetter_code(basecode, reachid, main_basin), which uses function main_stream(pfcodemain, reachid, mainbasin, endnode), calls code_assign_basin(code, reachid) and pfafstetter_code_interbasin(basecode, reachid, upstr_node), which in turn calls code_assign_interbasin(code, reachid, upstr_node)  (all in PostHydro database) – these are other tree traversing routines, which may require stack depth adjustment;
+28) indexing of pfcode and pfcodestr on hydrography table - CALL index_pfcode() (PostHydro database);
+29) updating main and down reach markers in hydrography table - CALL set_main_down_reach() (PostHydro database);
+
+hydroreferencing countries (Ecrins's ctry table):
+
+30) generating, from Ecrin's ctry table, the countries, nonaccum_countries and accum_countries tables, the first with the correspondence between codes and country names, the second with the countries codes and their corresponding areas in each contributing area, the third with country codes and areas on the contributing and upstream areas - the countries table is designed to be multilingual (initially english and portuguese, initially) - it is generated initially just with the country acronyms taken from ctry table - to add the country names in english and portuguese it counts on the iso_3166_codes_en_pt table which relates the iso 3166 acronym with the country names in english and portuguese - CALL gen_countries_tables() (Europe database) (about 2 hours), which calls procedure accumulate_map(maxfeat), which calls function accumulate_map_upstream(reachid, maxfeat) (both in PostHydro database)- this function, run on ordered_mouth nodes table, generating in an accum_result table the country codes and areas for all basins, uses a generic feature_area table and generates a generic accum_feature area table. The feature_area table correspond to the crossing of the simple polygon countries_single_geom table, obtained by expanding the multipolygon original ctry table, and is finally transferred to the nonaccum_countries table. The generic accum_feature_table is finally transfered to the accum_countries table. The countries_single_geom and accum_result tables are deleted. Accumulate_map is a tree traversing routines, stack depth adjustment may be required, prior to running gen_countries_tables.
+
+hydroreferencing dams (Ecrin's dams table):
+
+31) transfer the Ecrins original dams table (renamed dams_orig) to a new dams table, with added fields hydroref_form, reachid, pfcode, rivcode, rivname, lngthrivmouth, lngthtomouth, hydroref_dist and geom_hr and geom - creation of a generic pts_direct_indirect table from the dams table, and try hydroreferencing points as direct to the nearest reach (within 2000 m.) - HydrorefEuropeDamsNearestReach.sql;
+32) using OpenStreetMap, Google Earth and other information sources, carefully check and correct dam location on the pts_direct_indirect table (geom field) and find out its influence point on the mapped hydrography (geom_ind field), in case of dams on unmapped streams or auxiliary dams on reservoirs. In the former, the influence point is the point downstream of the dam where its flow reaches mapped hydrography, on the latter, it is the main damming point. The status ('direct' or 'indirect') is noted on the hydroref_form field. Dams not on rivers (artificial ponds), dams in oceanic islands or other nonrepresented basins, duplicate, abandoned or just nonidentified are moved to the dams_not_hydroref table, along with the reason for not hydroreferencing;
+33) hydroreference the corrected direct and indirect points to the nearest reach - CALL hydroref_points_any_reach (max_dist) (PostHydro database);
+34) check the verified boolean field to True for all dams but MERIKOSKI (id 1258), where the nearest reach is not the correct one due to a mismatch of the hydrography - CheckVerifiedEuropeDams.sql;
+35) generate the point_reach table, with non verified points - CALL gen_point_reach_table() (PostHydro database);
+36) identify the non verified point reachid - IdentifyNonVerifiedEuropeDamReach.sql;
+37) hydroreference points in the point_reach table - CALL hydroref_points_defined_reach()  (PostHydro database);
+38) transfer hydroreferencing information from the verified points in hydroref_points_a and those in hydroref_points_d to the dams table - 
+UpdateEuropeDamsHydroreference.sql
+
